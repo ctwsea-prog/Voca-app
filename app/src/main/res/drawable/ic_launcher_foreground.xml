@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 그림자 -->
+    <path
+        android:fillColor="#33000000"
+        android:pathData="M38,31 L70,31 A6,6 0 0 1 76,37 L76,77 A6,6 0 0 1 70,83 L38,83 A6,6 0 0 1 32,77 L32,37 A6,6 0 0 1 38,31 Z" />
+    <!-- 종이 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,28 L70,28 A6,6 0 0 1 76,34 L76,74 A6,6 0 0 1 70,80 L38,80 A6,6 0 0 1 32,74 L32,34 A6,6 0 0 1 38,28 Z" />
+    <!-- 윗부분 띠 -->
+    <path
+        android:fillColor="#FFC93C"
+        android:pathData="M38,28 L70,28 A6,6 0 0 1 76,34 L76,38 L32,38 L32,34 A6,6 0 0 1 38,28 Z" />
+    <!-- 스프링 고리 -->
+    <path
+        android:pathData="M42,25 L42,33 M54,25 L54,33 M66,25 L66,33"
+        android:strokeColor="#1E3A9E"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+    <!-- 첫 줄: A | 뜻 -->
+    <path
+        android:pathData="M36,55 L42,43 L48,55 M38.2,50.6 L45.8,50.6"
+        android:strokeColor="#2B49D6"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M54,49 L70,49"
+        android:strokeColor="#A9BBFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round" />
+    <!-- 둘째, 셋째 줄 -->
+    <path
+        android:pathData="M37,62 L47,62 M37,71 L49,71"
+        android:strokeColor="#2B49D6"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,62 L67,62 M54,71 L70,71"
+        android:strokeColor="#A9BBFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round" />
+</vector>

@@ -122,6 +122,15 @@ class Repo(context: Context) {
         update(date) { l -> l.map { if (it.id == id && it.ko.isBlank()) it.copy(ko = ko) else it } }
     }
 
+    /** 5지선다 오답 보기로 쓸 수 있는 모든 뜻 (모든 단어집 + 기억해 둔 뜻) */
+    fun allMeanings(): List<String> =
+        (books.flatMap { b -> b.words.map { it.ko } } + cache.values)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /** 테스트 결과로 오답 표시를 갱신 (틀림 = true, 맞힘 = false) */
+    fun markWrong(date: String, flags: Map<Long, Boolean>) =
+        update(date) { l -> l.map { w -> flags[w.id]?.let { w.copy(wrong = it) } ?: w } }
+
     fun deleteWord(date: String, id: Long) =
         update(date) { l -> l.filter { it.id != id } }
 }
@@ -136,4 +145,9 @@ class Prefs(context: Context) {
     var model: String
         get() = p.getString("model", "gemini-3.5-flash-lite") ?: ""
         set(v) { p.edit().putString("model", v).apply() }
+
+    // 발음 우선 순위: "us"(미국) 또는 "uk"(영국)
+    var accent: String
+        get() = p.getString("accent", "us") ?: "us"
+        set(v) { p.edit().putString("accent", v).apply() }
 }
