@@ -3,13 +3,16 @@ package com.example.voca
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Context
+import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,8 +30,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDate
 import java.util.Calendar
 import java.util.Locale
@@ -40,7 +49,14 @@ private const val KEEP_ON = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 sealed class Screen {
     object Home : Screen()
     object Settings : Screen()
+    object Scan : Screen()
     data class Study(val date: String) : Screen()
+}
+
+sealed class ScanState {
+    object Loading : ScanState()
+    data class Error(val msg: String) : ScanState()
+    data class Done(val rows: List<ScanRow>) : ScanState()
 }
 
 class Speaker(context: Context) {
@@ -82,20 +98,86 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(repo: Repo, prefs: Prefs) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val speaker = remember { Speaker(context) }
     DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
 
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
-    BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
+    var scanDate by remember { mutableStateOf(LocalDate.now().toString()) }
+    var scanState by remember { mutableStateOf<ScanState>(ScanState.Loading) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun startScan(uri: Uri) {
+        scanState = ScanState.Loading
+        screen = Screen.Scan
+        scanJob?.cancel()
+        scanJob = scope.launch {
+            try {
+                val jpeg = withContext(Dispatchers.IO) { ImageUtil.toJpeg(context, uri) }
+                val rows = Gemini.scanSheet(prefs.apiKey, prefs.model, jpeg)
+                scanState = ScanState.Done(rows)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scanState = ScanState.Error(e.message ?: "알 수 없는 오류")
+            }
+        }
+    }
+
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri
+        if (ok && u != null) startScan(u)
+    }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) startScan(uri)
+    }
+
+    fun launchScan(date: String, camera: Boolean) {
+        if (prefs.apiKey.isBlank()) {
+            Toast.makeText(context, "설정(⚙)에서 Gemini API 키를 먼저 넣어 주세요", Toast.LENGTH_LONG).show()
+            return
+        }
+        scanDate = date
+        if (camera) {
+            context.cacheDir.listFiles()?.filter { it.name.startsWith("sheet_") }?.forEach { it.delete() }
+            val f = File(context.cacheDir, "sheet_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+            cameraUri = uri
+            takePicture.launch(uri)
+        } else {
+            pickImage.launch("image/*")
+        }
+    }
+
+    BackHandler(enabled = screen != Screen.Home) {
+        if (screen == Screen.Scan) scanJob?.cancel()
+        screen = Screen.Home
+    }
 
     when (val s = screen) {
         Screen.Home -> HomeScreen(
             repo = repo,
             onOpen = { screen = Screen.Study(it) },
-            onSettings = { screen = Screen.Settings }
+            onSettings = { screen = Screen.Settings },
+            onScan = { camera -> launchScan(LocalDate.now().toString(), camera) }
         )
         Screen.Settings -> SettingsScreen(prefs) { screen = Screen.Home }
-        is Screen.Study -> StudyScreen(repo, prefs, speaker, s.date) { screen = Screen.Home }
+        Screen.Scan -> ScanScreen(
+            state = scanState,
+            initialDate = scanDate,
+            repo = repo,
+            onCancel = { scanJob?.cancel(); screen = Screen.Home },
+            onSaved = { d, n ->
+                Toast.makeText(context, "${n}개 저장했어요", Toast.LENGTH_SHORT).show()
+                screen = Screen.Study(d)
+            }
+        )
+        is Screen.Study -> StudyScreen(
+            repo = repo, prefs = prefs, speaker = speaker, date = s.date,
+            onScan = { camera -> launchScan(s.date, camera) },
+            onBack = { screen = Screen.Home }
+        )
     }
 }
 
@@ -108,8 +190,15 @@ private fun pickDate(context: Context, onPicked: (String) -> Unit) {
     ).show()
 }
 
+// ───────────────────────── 홈 ─────────────────────────
+
 @Composable
-fun HomeScreen(repo: Repo, onOpen: (String) -> Unit, onSettings: () -> Unit) {
+fun HomeScreen(
+    repo: Repo,
+    onOpen: (String) -> Unit,
+    onSettings: () -> Unit,
+    onScan: (Boolean) -> Unit
+) {
     val context = LocalContext.current
     var deleteTarget by remember { mutableStateOf<String?>(null) }
 
@@ -127,7 +216,11 @@ fun HomeScreen(repo: Repo, onOpen: (String) -> Unit, onSettings: () -> Unit) {
             TextButton(onClick = onSettings) { Text("⚙ 설정") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { openDate(LocalDate.now().toString()) }, modifier = Modifier.weight(1f)) {
+            Button(onClick = { onScan(true) }, modifier = Modifier.weight(1f)) { Text("📷 사진으로 만들기") }
+            OutlinedButton(onClick = { onScan(false) }, modifier = Modifier.weight(1f)) { Text("🖼 앨범에서") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { openDate(LocalDate.now().toString()) }, modifier = Modifier.weight(1f)) {
                 Text("오늘 단어집")
             }
             OutlinedButton(
@@ -170,6 +263,8 @@ fun HomeScreen(repo: Repo, onOpen: (String) -> Unit, onSettings: () -> Unit) {
     }
 }
 
+// ───────────────────────── 설정 ─────────────────────────
+
 @Composable
 fun SettingsScreen(prefs: Prefs, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -183,7 +278,7 @@ fun SettingsScreen(prefs: Prefs, onBack: () -> Unit) {
         TextButton(onClick = onBack) { Text("← 뒤로") }
         Text("설정", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            "단어의 뜻을 자동으로 채우려면 Gemini API 키가 필요해요. " +
+            "뜻 자동 입력과 사진 인식에는 Gemini API 키가 필요해요. " +
                 "Google AI Studio(aistudio.google.com)에서 로그인 후 API 키를 만들 수 있어요. " +
                 "키는 이 폰 안에만 저장돼요.",
             fontSize = 14.sp
@@ -210,8 +305,142 @@ fun SettingsScreen(prefs: Prefs, onBack: () -> Unit) {
     }
 }
 
+// ───────────────────────── 사진 인식 ─────────────────────────
+
 @Composable
-fun StudyScreen(repo: Repo, prefs: Prefs, speaker: Speaker, date: String, onBack: () -> Unit) {
+fun ScanScreen(
+    state: ScanState,
+    initialDate: String,
+    repo: Repo,
+    onCancel: () -> Unit,
+    onSaved: (String, Int) -> Unit
+) {
+    when (state) {
+        ScanState.Loading -> Box(
+            Modifier.fillMaxSize().systemBarsPadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(16.dp))
+                Text("사진을 분석하는 중이에요… (10~30초)", fontSize = 16.sp)
+                TextButton(onClick = onCancel) { Text("취소") }
+            }
+        }
+        is ScanState.Error -> Column(
+            Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("분석에 실패했어요", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text(state.msg, fontSize = 14.sp)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onCancel) { Text("돌아가기") }
+        }
+        is ScanState.Done -> ReviewScreen(state.rows, initialDate, repo, onCancel, onSaved)
+    }
+}
+
+@Composable
+fun ReviewScreen(
+    initial: List<ScanRow>,
+    initialDate: String,
+    repo: Repo,
+    onCancel: () -> Unit,
+    onSaved: (String, Int) -> Unit
+) {
+    val context = LocalContext.current
+    val rows = remember { mutableStateListOf<ScanRow>().apply { addAll(initial) } }
+    var date by remember { mutableStateOf(initialDate) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().systemBarsPadding().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("인식 결과 확인", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "틀린 부분은 고친 뒤 저장하세요. '추정'은 뜻과 힌트를 보고 AI가 짐작한 영단어예요.",
+            fontSize = 12.sp
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("저장할 단어집: $date", fontSize = 15.sp, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = { pickDate(context) { date = it } }) { Text("날짜 변경") }
+        }
+        if (rows.isEmpty()) {
+            Text("인식된 단어가 없어요. 밝은 곳에서 글자가 선명하게 다시 찍어 보세요.", fontSize = 14.sp)
+        }
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(rows.size) { i ->
+                val r = rows[i]
+                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Column(Modifier.padding(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = r.en, onValueChange = { rows[i] = r.copy(en = it) },
+                                label = { Text("영단어") }, singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = r.ko, onValueChange = { rows[i] = r.copy(ko = it) },
+                                label = { Text("뜻") }, singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { rows.removeAt(i) }) { Text("✕", fontSize = 18.sp) }
+                        }
+                        if (r.guess || r.child.isNotBlank()) {
+                            val label = buildString {
+                                if (r.guess) append("추정")
+                                if (r.child.isNotBlank()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("아이 답: ${r.child} → ")
+                                    append(if (r.wrong) "오답" else "정답")
+                                }
+                            }
+                            Text(
+                                label, fontSize = 12.sp,
+                                color = if (r.wrong) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val saveCount = rows.count { it.en.isNotBlank() }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("취소") }
+            Button(
+                enabled = saveCount > 0,
+                onClick = {
+                    val ws = rows.filter { it.en.isNotBlank() }.mapIndexed { i, r ->
+                        Word(System.nanoTime() + i, r.en.trim(), r.ko.trim(), r.wrong)
+                    }
+                    val added = repo.addWords(date, ws)
+                    onSaved(date, added)
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("${saveCount}개 저장") }
+        }
+    }
+}
+
+// ───────────────────────── 학습(단어 목록) ─────────────────────────
+
+@Composable
+fun StudyScreen(
+    repo: Repo,
+    prefs: Prefs,
+    speaker: Speaker,
+    date: String,
+    onScan: (Boolean) -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val window = (context as Activity).window
     val scope = rememberCoroutineScope()
@@ -220,6 +449,8 @@ fun StudyScreen(repo: Repo, prefs: Prefs, speaker: Speaker, date: String, onBack
 
     var newEn by remember { mutableStateOf("") }
     var newKo by remember { mutableStateOf("") }
+    var showAdd by remember { mutableStateOf(false) }
+    var showScanChoice by remember { mutableStateOf(false) }
     var filling by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Word?>(null) }
 
@@ -282,6 +513,7 @@ fun StudyScreen(repo: Repo, prefs: Prefs, speaker: Speaker, date: String, onBack
         }
         newEn = ""
         newKo = ""
+        showAdd = false
     }
 
     // 뜻이 비어 있는 단어들을 요청 1회(50개씩)로 한꺼번에 채우기
@@ -329,7 +561,7 @@ fun StudyScreen(repo: Repo, prefs: Prefs, speaker: Speaker, date: String, onBack
         modifier = Modifier
             .fillMaxSize()
             .systemBarsPadding()
-            .padding(16.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -338,67 +570,118 @@ fun StudyScreen(repo: Repo, prefs: Prefs, speaker: Speaker, date: String, onBack
                     }
                 }
             },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 목록") }
-            Text(date, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        }
-        Text(
-            if (keepOn) "☀ 화면 켜짐 유지 중 (${IDLE_MINUTES}분 무조작 시 해제)"
-            else "화면 켜짐 해제됨 · 터치하면 다시 유지돼요",
-            fontSize = 13.sp
-        )
-
-        // 직접 입력 영역 (맨 위)
-        OutlinedTextField(
-            value = newEn, onValueChange = { newEn = it },
-            label = { Text("영단어 (여러 개는 줄바꿈·쉼표로 구분)") },
-            minLines = 1, maxLines = 4,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = newKo, onValueChange = { newKo = it },
-                label = { Text("뜻 (선택)") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { add() }),
-                modifier = Modifier.weight(1f)
-            )
-            Button(onClick = { add() }) { Text("추가") }
-        }
-
-        if (blanks.isNotEmpty()) {
-            Button(
-                onClick = { fillAll() },
-                enabled = !filling,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(if (filling) "뜻 찾는 중…" else "✨ 뜻 없는 단어 ${blanks.size}개 한꺼번에 채우기") }
-            if (prefs.apiKey.isBlank()) {
-                Text("⚙ 설정에서 Gemini API 키를 넣으면 뜻을 자동으로 채울 수 있어요.", fontSize = 12.sp)
+        // 한 줄 헤더: ← 날짜 / ☀(켜짐 유지) / ✨(뜻 채우기) / 📷 / ＋
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("←", fontSize = 20.sp)
             }
+            Text(date, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(if (keepOn) "☀" else "🌙", fontSize = 18.sp)
+            if (blanks.isNotEmpty()) {
+                TextButton(
+                    onClick = { fillAll() }, enabled = !filling,
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text(if (filling) "…" else "✨${blanks.size}", fontSize = 16.sp) }
+            }
+            TextButton(
+                onClick = { showScanChoice = true },
+                contentPadding = PaddingValues(horizontal = 8.dp)
+            ) { Text("📷", fontSize = 18.sp) }
+            Button(
+                onClick = { showAdd = true },
+                contentPadding = PaddingValues(horizontal = 14.dp)
+            ) { Text("＋", fontSize = 18.sp) }
         }
 
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(words, key = { it.id }) { w ->
-                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(w.en, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                                if (w.ko.isNotBlank()) Text(w.ko, fontSize = 16.sp)
-                                else Text("뜻 없음", fontSize = 14.sp)
+                var menuOpen by remember(w.id) { mutableStateOf(false) }
+                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(w.en, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                if (w.wrong) {
+                                    Text(
+                                        "  ✗오답", fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
-                            Button(onClick = { speaker.speak(w.en) }) { Text("🔊 듣기") }
+                            Text(
+                                if (w.ko.isNotBlank()) w.ko else "뜻 없음",
+                                fontSize = 14.sp, maxLines = 2
+                            )
                         }
-                        Row {
-                            TextButton(onClick = { editing = w }) { Text("수정") }
-                            TextButton(onClick = { repo.deleteWord(date, w.id) }) { Text("삭제") }
+                        Button(
+                            onClick = { speaker.speak(w.en) },
+                            contentPadding = PaddingValues(horizontal = 14.dp)
+                        ) { Text("🔊 듣기", fontSize = 14.sp) }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 20.sp) }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("수정") },
+                                    onClick = { menuOpen = false; editing = w }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("삭제") },
+                                    onClick = { menuOpen = false; repo.deleteWord(date, w.id) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    // ＋ 단어 추가 창
+    if (showAdd) {
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            title = { Text("단어 추가") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newEn, onValueChange = { newEn = it },
+                        label = { Text("영단어 (여러 개는 줄바꿈·쉼표로 구분)") },
+                        minLines = 2, maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newKo, onValueChange = { newKo = it },
+                        label = { Text("뜻 (선택 · 한 단어일 때만)") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { add() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("뜻을 비워 두면 위쪽 ✨ 버튼으로 한꺼번에 채울 수 있어요.", fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { add() }) { Text("추가") } },
+            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("닫기") } }
+        )
+    }
+
+    // 📷 사진으로 추가 (카메라 / 앨범 선택)
+    if (showScanChoice) {
+        AlertDialog(
+            onDismissRequest = { showScanChoice = false },
+            title = { Text("프린트물 사진으로 추가") },
+            text = { Text("인식한 단어는 확인 화면에서 고친 뒤 $date 단어집에 저장돼요. (날짜는 확인 화면에서 바꿀 수 있어요)") },
+            confirmButton = {
+                TextButton(onClick = { showScanChoice = false; onScan(true) }) { Text("📷 사진 찍기") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScanChoice = false; onScan(false) }) { Text("🖼 앨범에서") }
+            }
+        )
     }
 
     editing?.let { w ->

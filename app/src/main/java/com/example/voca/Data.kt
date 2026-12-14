@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Word(val id: Long, val en: String, val ko: String)
+data class Word(val id: Long, val en: String, val ko: String, val wrong: Boolean = false)
 data class Book(val date: String, val words: List<Word>)
 
 /** 날짜별 단어집을 폰 안의 파일(books.json)에 저장합니다. */
@@ -28,7 +28,7 @@ class Repo(context: Context) {
                 val ws = o.getJSONArray("words")
                 Book(o.getString("date"), (0 until ws.length()).map { j ->
                     val w = ws.getJSONObject(j)
-                    Word(w.getLong("id"), w.getString("en"), w.getString("ko"))
+                    Word(w.getLong("id"), w.getString("en"), w.getString("ko"), w.optBoolean("wrong", false))
                 })
             }
         }
@@ -68,7 +68,9 @@ class Repo(context: Context) {
             books.forEach { b ->
                 val ws = JSONArray()
                 b.words.forEach { w ->
-                    ws.put(JSONObject().put("id", w.id).put("en", w.en).put("ko", w.ko))
+                    ws.put(
+                        JSONObject().put("id", w.id).put("en", w.en).put("ko", w.ko).put("wrong", w.wrong)
+                    )
                 }
                 arr.put(JSONObject().put("date", b.date).put("words", ws))
             }
@@ -98,6 +100,16 @@ class Repo(context: Context) {
     fun addWord(date: String, w: Word) {
         rememberMeaning(w.en, w.ko)
         update(date) { listOf(w) + it }
+    }
+
+    /** 사진 인식 결과를 단어집에 추가 (이미 있는 단어는 건너뜀). 추가된 개수를 돌려줍니다. */
+    fun addWords(date: String, ws: List<Word>): Int {
+        ensureBook(date)
+        val have = books.find { it.date == date }?.words.orEmpty().map { it.en.lowercase() }.toSet()
+        val fresh = ws.filter { it.en.lowercase() !in have }.distinctBy { it.en.lowercase() }
+        fresh.forEach { rememberMeaning(it.en, it.ko) }
+        if (fresh.isNotEmpty()) update(date) { fresh + it }
+        return fresh.size
     }
 
     fun editWord(date: String, id: Long, en: String, ko: String) {
