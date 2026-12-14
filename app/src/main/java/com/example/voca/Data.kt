@@ -1,0 +1,127 @@
+package com.example.voca
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+data class Word(val id: Long, val en: String, val ko: String)
+data class Book(val date: String, val words: List<Word>)
+
+/** 날짜별 단어집을 폰 안의 파일(books.json)에 저장합니다. */
+class Repo(context: Context) {
+    private val file = File(context.filesDir, "books.json")
+    private val cacheFile = File(context.filesDir, "meanings.json")
+    private val cache: MutableMap<String, String> = loadCache()
+
+    var books by mutableStateOf(load())
+        private set
+
+    private fun load(): List<Book> = try {
+        if (!file.exists()) emptyList() else {
+            val arr = JSONArray(file.readText())
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val ws = o.getJSONArray("words")
+                Book(o.getString("date"), (0 until ws.length()).map { j ->
+                    val w = ws.getJSONObject(j)
+                    Word(w.getLong("id"), w.getString("en"), w.getString("ko"))
+                })
+            }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    // ---- 뜻 기억장: 한 번 찾은(또는 직접 적은) 뜻은 다음에 요청 없이 바로 씁니다 ----
+    private fun loadCache(): MutableMap<String, String> {
+        val m = mutableMapOf<String, String>()
+        try {
+            if (cacheFile.exists()) {
+                val o = JSONObject(cacheFile.readText())
+                o.keys().forEach { k -> m[k] = o.getString(k) }
+            }
+        } catch (_: Exception) {
+        }
+        return m
+    }
+
+    fun cached(en: String): String? = cache[en.trim().lowercase()]?.takeIf { it.isNotBlank() }
+
+    fun rememberMeaning(en: String, ko: String) {
+        if (en.isBlank() || ko.isBlank()) return
+        cache[en.trim().lowercase()] = ko.trim()
+        try {
+            val o = JSONObject()
+            cache.forEach { (k, v) -> o.put(k, v) }
+            cacheFile.writeText(o.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persist() {
+        try {
+            val arr = JSONArray()
+            books.forEach { b ->
+                val ws = JSONArray()
+                b.words.forEach { w ->
+                    ws.put(JSONObject().put("id", w.id).put("en", w.en).put("ko", w.ko))
+                }
+                arr.put(JSONObject().put("date", b.date).put("words", ws))
+            }
+            file.writeText(arr.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun update(date: String, f: (List<Word>) -> List<Word>) {
+        books = books.map { if (it.date == date) it.copy(words = f(it.words)) else it }
+        persist()
+    }
+
+    fun ensureBook(date: String) {
+        if (books.none { it.date == date }) {
+            books = books + Book(date, emptyList())
+            persist()
+        }
+    }
+
+    fun deleteBook(date: String) {
+        books = books.filter { it.date != date }
+        persist()
+    }
+
+    // 새 단어는 목록 맨 앞에 들어갑니다
+    fun addWord(date: String, w: Word) {
+        rememberMeaning(w.en, w.ko)
+        update(date) { listOf(w) + it }
+    }
+
+    fun editWord(date: String, id: Long, en: String, ko: String) {
+        rememberMeaning(en, ko)
+        update(date) { l -> l.map { if (it.id == id) it.copy(en = en, ko = ko) else it } }
+    }
+
+    // 직접 입력한 뜻이 있으면 자동 뜻으로 덮어쓰지 않습니다
+    fun fillMeaningIfBlank(date: String, id: Long, ko: String) {
+        update(date) { l -> l.map { if (it.id == id && it.ko.isBlank()) it.copy(ko = ko) else it } }
+    }
+
+    fun deleteWord(date: String, id: Long) =
+        update(date) { l -> l.filter { it.id != id } }
+}
+
+class Prefs(context: Context) {
+    private val p = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    var apiKey: String
+        get() = p.getString("api_key", "") ?: ""
+        set(v) { p.edit().putString("api_key", v).apply() }
+
+    var model: String
+        get() = p.getString("model", "gemini-3.5-flash-lite") ?: ""
+        set(v) { p.edit().putString("model", v).apply() }
+}
