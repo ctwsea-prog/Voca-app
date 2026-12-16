@@ -1,5 +1,7 @@
 package com.example.voca
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -22,10 +25,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-enum class TestMode { BOTH, SPELL, MEANING }
+enum class TestMode { BOTH, SPELL, MEANING, DICTATION }
 
 private enum class Step { SPELL, SPELL_FB, MEANING, MEANING_FB }
-private enum class Phase { SETUP, RUN, RESULT }
+private enum class Phase { SETUP, RUN, RESULT, ANSWERS }
 
 data class QResult(
     val word: Word,
@@ -75,6 +78,7 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
     var mode by remember { mutableStateOf(TestMode.BOTH) }
     var limit by remember { mutableIntStateOf(0) }          // 0 = 전체
     var onlyWrong by remember { mutableStateOf(false) }
+    var shuffle by remember { mutableStateOf(true) }
     var questions by remember { mutableStateOf<List<Word>>(emptyList()) }
     var runId by remember { mutableIntStateOf(0) }
     var results by remember { mutableStateOf<List<QResult>>(emptyList()) }
@@ -85,12 +89,13 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
         when (m) {
             TestMode.SPELL -> w.en.isNotBlank()
             TestMode.MEANING -> w.en.isNotBlank() && w.ko.isNotBlank() && pool.size >= 2
-            TestMode.BOTH -> w.en.isNotBlank()
+            TestMode.BOTH, TestMode.DICTATION -> w.en.isNotBlank()
         }
     }
 
     fun start(src: List<Word>) {
-        var q = eligible(src, mode).shuffled()
+        var q = eligible(src, mode)
+        if (shuffle) q = q.shuffled()
         if (limit > 0) q = q.take(limit)
         if (q.isEmpty()) return
         questions = q
@@ -108,6 +113,15 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
             Choice("듣고 쓰기 + 뜻 고르기", mode == TestMode.BOTH, Modifier.fillMaxWidth()) { mode = TestMode.BOTH }
             Choice("듣고 영어 철자만 쓰기", mode == TestMode.SPELL, Modifier.fillMaxWidth()) { mode = TestMode.SPELL }
             Choice("뜻 5지선다만", mode == TestMode.MEANING, Modifier.fillMaxWidth()) { mode = TestMode.MEANING }
+            Choice("🎧 연습장 받아쓰기 (발음만 듣기)", mode == TestMode.DICTATION, Modifier.fillMaxWidth()) {
+                mode = TestMode.DICTATION
+            }
+            if (mode == TestMode.DICTATION) {
+                Text(
+                    "영어 발음만 나와요. 연습장에 쓰고 '다음'을 누르면 다음 단어가 나오고, 끝나면 정답을 한꺼번에 확인해요.",
+                    fontSize = 12.sp
+                )
+            }
 
             Text("문제 수", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -123,11 +137,16 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
                 }
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = shuffle, onCheckedChange = { shuffle = it })
+                Text("순서 섞기", fontSize = 15.sp)
+            }
+
             val src = if (onlyWrong) words.filter { it.wrong } else words
             val avail = eligible(src, mode).size
             val n = if (limit > 0) minOf(avail, limit) else avail
             Spacer(Modifier.weight(1f))
-            if (mode != TestMode.SPELL && avail < src.size) {
+            if (mode == TestMode.MEANING && avail < src.size) {
                 Text("뜻이 없는 단어는 뜻 문제에서 빠져요.", fontSize = 12.sp)
             }
             Button(
@@ -138,7 +157,13 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
         }
 
         Phase.RUN -> key(runId) {
-            TestRunning(
+            if (mode == TestMode.DICTATION) {
+                DictationRunning(
+                    questions = questions, pron = pron, store = store,
+                    onFinish = { phase = Phase.ANSWERS },
+                    onQuit = { phase = Phase.SETUP }
+                )
+            } else TestRunning(
                 questions = questions, mode = mode, pool = pool, pron = pron, store = store,
                 onFinish = { r ->
                     results = r
@@ -156,6 +181,12 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
                 runId++
                 phase = Phase.RUN
             },
+            onSetup = { phase = Phase.SETUP },
+            onExit = onExit
+        )
+
+        Phase.ANSWERS -> DictationAnswers(
+            questions = questions, pron = pron, store = store,
             onSetup = { phase = Phase.SETUP },
             onExit = onExit
         )
@@ -395,6 +426,149 @@ private fun TestResult(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onSetup, modifier = Modifier.weight(1f)) { Text("다시 설정") }
             OutlinedButton(onClick = onExit, modifier = Modifier.weight(1f)) { Text("단어집으로") }
+        }
+    }
+}
+
+
+@Composable
+private fun DictationRunning(
+    questions: List<Word>,
+    pron: Pronouncer,
+    store: AudioStore,
+    onFinish: () -> Unit,
+    onQuit: () -> Unit
+) {
+    val context = LocalContext.current
+    val window = (context as Activity).window
+    var idx by remember { mutableIntStateOf(0) }
+    var touches by remember { mutableIntStateOf(0) }
+    val w = questions[idx]
+    var reveal by remember(idx) { mutableStateOf(false) }
+    val isLast = idx + 1 >= questions.size
+
+    // 받아쓰는 동안 화면이 꺼지지 않게 (20분 동안 아무것도 안 누르면 해제)
+    DisposableEffect(Unit) {
+        onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    LaunchedEffect(touches) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        delay(20 * 60_000L)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    // 단어가 바뀔 때마다 발음 자동 재생
+    LaunchedEffect(idx) { pron.play(w.en) }
+
+    Centered(560.dp) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onQuit) { Text("← 그만하기") }
+            Spacer(Modifier.weight(1f))
+            Text("${idx + 1} / ${questions.size}", fontSize = 16.sp)
+        }
+        LinearProgressIndicator(
+            progress = { (idx + 1).toFloat() / questions.size },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Column(
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Text("${idx + 1}번", fontSize = 48.sp, fontWeight = FontWeight.Bold)
+            Text("발음을 듣고 연습장에 써 보세요", fontSize = 15.sp)
+            Button(
+                onClick = { touches++; pron.play(w.en) },
+                modifier = Modifier.fillMaxWidth().height(96.dp)
+            ) { Text("🔊 다시 듣기", fontSize = 26.sp) }
+
+            if (reveal) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(w.en, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        val ipa = store.ipa(w.en)
+                        if (ipa.isNotEmpty()) {
+                            Text(
+                                ipa, fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (w.ko.isNotBlank()) Text(w.ko, fontSize = 16.sp)
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { touches++; reveal = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("정답 보기") }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { touches++; if (idx > 0) idx-- },
+                enabled = idx > 0,
+                modifier = Modifier.weight(1f).height(56.dp)
+            ) { Text("← 이전", fontSize = 16.sp) }
+            Button(
+                onClick = { touches++; if (isLast) onFinish() else idx++ },
+                modifier = Modifier.weight(2f).height(56.dp)
+            ) { Text(if (isLast) "끝내기" else "다음 →", fontSize = 18.sp) }
+        }
+    }
+}
+
+@Composable
+private fun DictationAnswers(
+    questions: List<Word>,
+    pron: Pronouncer,
+    store: AudioStore,
+    onSetup: () -> Unit,
+    onExit: () -> Unit
+) {
+    Centered(560.dp) {
+        Text("정답 확인", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("연습장에 쓴 답과 맞춰 보세요. (${questions.size}개)", fontSize = 14.sp)
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(questions.size) { i ->
+                val w = questions[i]
+                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${i + 1}", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(32.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(w.en, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                val ipa = store.ipa(w.en)
+                                if (ipa.isNotEmpty()) {
+                                    Text(
+                                        ipa, fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                            }
+                            if (w.ko.isNotBlank()) Text(w.ko, fontSize = 14.sp)
+                        }
+                        TextButton(onClick = { pron.play(w.en) }) { Text("🔊", fontSize = 20.sp) }
+                    }
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onSetup, modifier = Modifier.weight(1f)) { Text("다시 설정") }
+            Button(onClick = onExit, modifier = Modifier.weight(1f)) { Text("단어집으로") }
         }
     }
 }

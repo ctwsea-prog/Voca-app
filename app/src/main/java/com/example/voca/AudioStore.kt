@@ -70,6 +70,15 @@ class AudioStore(context: Context) {
     private fun fileFor(key: String, url: String) =
         File(dir, "${key}_${Integer.toHexString(url.hashCode())}.mp3")
 
+    /** 이미 폰에 있는 음성 파일을 즉시 돌려줍니다. 없으면 null (네트워크 작업 없음). */
+    fun readyFile(word: String, accent: String): File? {
+        val key = keyOf(word) ?: return null
+        val p = meta[key] ?: return null
+        val url = pickUrl(p, accent) ?: return null
+        val f = fileFor(key, url)
+        return if (f.exists() && f.length() > 0) f else null
+    }
+
     /** 이미 받아 둔 상태인지 (조회가 더 필요 없는지) */
     fun isReady(word: String, accent: String): Boolean {
         val key = keyOf(word) ?: return true

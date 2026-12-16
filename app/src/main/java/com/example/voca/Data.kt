@@ -150,4 +150,9 @@ class Prefs(context: Context) {
     var accent: String
         get() = p.getString("accent", "us") ?: "us"
         set(v) { p.edit().putString("accent", v).apply() }
+
+    // 발음 재생 속도 (1.0 = 보통, 0.8 = 느리게, 0.6 = 아주 느리게)
+    var speed: Float
+        get() = p.getFloat("speed", 0.8f)
+        set(v) { p.edit().putFloat("speed", v).apply() }
 }

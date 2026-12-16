@@ -1,13 +1,18 @@
 package com.example.voca
 
+import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
 
-/** 사람 발음(mp3)이 있으면 그것을, 없거나 실패하면 폰의 TTS를 재생합니다. */
+/**
+ * 폰에 이미 받아 둔 사람 발음(mp3)이 있으면 바로 재생하고,
+ * 아직 없으면 기다리지 않고 즉시 폰 TTS로 읽어 줍니다. (사람 발음은 뒤에서 받아 둠)
+ */
 class Pronouncer(
     private val prefs: Prefs,
     private val store: AudioStore,
@@ -15,29 +20,53 @@ class Pronouncer(
     private val tts: Speaker
 ) {
     private var player: MediaPlayer? = null
-    private var job: Job? = null
+    private val inFlight = mutableSetOf<String>()
 
     fun play(word: String) {
-        job?.cancel()
         release()
-        job = scope.launch {
-            val f = try {
-                store.ensureAudio(word, prefs.accent)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
+        val accent = prefs.accent
+        val f = store.readyFile(word, accent)
+        if (f != null) {
+            playFile(f, word)
+            scope.launch(Dispatchers.IO) { f.setLastModified(System.currentTimeMillis()) }
+        } else {
+            tts.speak(word, prefs.speed)
+            val k = word.trim().lowercase()
+            if (inFlight.add(k)) {
+                scope.launch {
+                    try {
+                        store.ensureAudio(word, accent)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                    } finally {
+                        inFlight.remove(k)
+                    }
+                }
             }
-            if (f != null) playFile(f, word) else tts.speak(word)
         }
     }
 
     private fun playFile(f: File, word: String) {
-        release()
+        val speed = prefs.speed
         val mp = MediaPlayer()
         try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
             mp.setDataSource(f.absolutePath)
-            mp.setOnPreparedListener { it.start() }
+            mp.setOnPreparedListener { m ->
+                if (speed != 1.0f) {
+                    try {
+                        m.playbackParams = PlaybackParams().setSpeed(speed)
+                    } catch (_: Exception) {
+                    }
+                }
+                m.start()
+            }
             mp.setOnCompletionListener {
                 it.release()
                 if (player === it) player = null
@@ -46,7 +75,7 @@ class Pronouncer(
                 m.release()
                 if (player === m) player = null
                 f.delete()          // 깨진 파일이면 지우고 기본 TTS로 대신 읽기
-                tts.speak(word)
+                tts.speak(word, prefs.speed)
                 true
             }
             player = mp
@@ -54,7 +83,7 @@ class Pronouncer(
         } catch (e: Exception) {
             mp.release()
             player = null
-            tts.speak(word)
+            tts.speak(word, prefs.speed)
         }
     }
 

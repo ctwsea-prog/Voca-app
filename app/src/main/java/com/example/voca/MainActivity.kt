@@ -14,6 +14,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,8 +42,11 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
@@ -79,8 +84,11 @@ class Speaker(context: Context) {
         }
     }
 
-    fun speak(text: String) {
-        if (ready) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "word")
+    fun speak(text: String, rate: Float = 1.0f) {
+        if (ready) {
+            tts?.setSpeechRate(rate)
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "word")
+        }
     }
 
     fun shutdown() {
@@ -172,7 +180,7 @@ fun AppRoot(repo: Repo, prefs: Prefs) {
             onSettings = { screen = Screen.Settings },
             onScan = { camera -> launchScan(LocalDate.now().toString(), camera) }
         )
-        Screen.Settings -> SettingsScreen(prefs, store) { screen = Screen.Home }
+        Screen.Settings -> SettingsScreen(prefs, store, pron) { screen = Screen.Home }
         Screen.Scan -> ScanScreen(
             state = scanState,
             initialDate = scanDate,
@@ -193,12 +201,22 @@ fun AppRoot(repo: Repo, prefs: Prefs) {
     }
 }
 
+@Composable
+fun SelectBtn(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    if (selected) Button(onClick = onClick, modifier = modifier) { Text(label) }
+    else OutlinedButton(onClick = onClick, modifier = modifier) { Text(label) }
+}
+
 /** 태블릿처럼 넓은 화면에서 내용이 가로로 너무 늘어나지 않게 가운데에 모아 줍니다. */
 @Composable
-fun Centered(maxWidth: Dp, content: @Composable ColumnScope.() -> Unit) {
+fun Centered(maxWidth: Dp, scroll: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.TopCenter) {
         Column(
-            modifier = Modifier.widthIn(max = maxWidth).fillMaxSize().padding(16.dp),
+            modifier = Modifier
+                .widthIn(max = maxWidth)
+                .fillMaxSize()
+                .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content
         )
@@ -287,15 +305,17 @@ fun HomeScreen(
 // ───────────────────────── 설정 ─────────────────────────
 
 @Composable
-fun SettingsScreen(prefs: Prefs, store: AudioStore, onBack: () -> Unit) {
+fun SettingsScreen(prefs: Prefs, store: AudioStore, pron: Pronouncer, onBack: () -> Unit) {
     val context = LocalContext.current
     var key by remember { mutableStateOf(prefs.apiKey) }
     var model by remember { mutableStateOf(prefs.model) }
     var accent by remember { mutableStateOf(prefs.accent) }
+    var speed by remember { mutableStateOf(prefs.speed) }
     var usage by remember { mutableStateOf(store.usage()) }
     val mb = String.format(Locale.US, "%.1f", usage.second / 1048576.0)
+    fun isSpeed(v: Float) = kotlin.math.abs(speed - v) < 0.01f
 
-    Centered(560.dp) {
+    Centered(560.dp, scroll = true) {
         TextButton(onClick = onBack) { Text("← 뒤로") }
         Text("설정", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
@@ -317,11 +337,20 @@ fun SettingsScreen(prefs: Prefs, store: AudioStore, onBack: () -> Unit) {
 
         Text("발음 우선", fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (accent == "us") Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("미국 발음") }
-            else OutlinedButton(onClick = { accent = "us" }, modifier = Modifier.weight(1f)) { Text("미국 발음") }
-            if (accent == "uk") Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("영국 발음") }
-            else OutlinedButton(onClick = { accent = "uk" }, modifier = Modifier.weight(1f)) { Text("영국 발음") }
+            SelectBtn("미국 발음", accent == "us", Modifier.weight(1f)) { accent = "us"; prefs.accent = "us" }
+            SelectBtn("영국 발음", accent == "uk", Modifier.weight(1f)) { accent = "uk"; prefs.accent = "uk" }
         }
+
+        Text("발음 속도", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectBtn("아주 느리게", isSpeed(0.6f), Modifier.weight(1f)) { speed = 0.6f; prefs.speed = 0.6f }
+            SelectBtn("느리게", isSpeed(0.8f), Modifier.weight(1f)) { speed = 0.8f; prefs.speed = 0.8f }
+            SelectBtn("보통", isSpeed(1.0f), Modifier.weight(1f)) { speed = 1.0f; prefs.speed = 1.0f }
+        }
+        OutlinedButton(onClick = { pron.play("apple") }, modifier = Modifier.fillMaxWidth()) {
+            Text("🔊 apple 들어보기")
+        }
+
         Text(
             "저장된 발음 음성: ${usage.first}개 · ${mb}MB (최대 100MB, 넘으면 오래 안 들은 것부터 자동 삭제)",
             fontSize = 12.sp
@@ -332,7 +361,6 @@ fun SettingsScreen(prefs: Prefs, store: AudioStore, onBack: () -> Unit) {
             onClick = {
                 prefs.apiKey = key.trim()
                 prefs.model = model.trim()
-                prefs.accent = accent
                 Toast.makeText(context, "저장했어요", Toast.LENGTH_SHORT).show()
                 onBack()
             },
@@ -529,19 +557,25 @@ fun StudyScreen(
     // 단어집을 열면 아직 없는 발음을 미리 내려받기 (3번 연속 실패하면 중단)
     val enKey = words.joinToString("|") { it.en }
     LaunchedEffect(enKey) {
+        val gate = Semaphore(3)
         var fails = 0
-        for (w in words) {
-            if (store.isReady(w.en, prefs.accent)) continue
-            try {
-                store.ensureAudio(w.en, prefs.accent)
-                fails = 0
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fails++
-                if (fails >= 3) break
+        coroutineScope {
+            for (w in words) {
+                if (store.isReady(w.en, prefs.accent)) continue
+                launch {
+                    gate.withPermit {
+                        if (fails >= 3) return@withPermit
+                        try {
+                            store.ensureAudio(w.en, prefs.accent)
+                            fails = 0
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            fails++
+                        }
+                    }
+                }
             }
-            delay(200)
         }
     }
 
