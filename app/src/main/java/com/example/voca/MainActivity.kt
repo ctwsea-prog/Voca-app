@@ -98,20 +98,34 @@ class Speaker(context: Context) {
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var vol: AppVolume
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val repo = Repo(applicationContext)
         val prefs = Prefs(applicationContext)
+        vol = AppVolume(applicationContext, prefs)
         setContent {
             MaterialTheme {
-                AppRoot(repo, prefs)
+                AppRoot(repo, prefs, vol)
             }
         }
+    }
+
+    // 앱이 화면에 있는 동안만 앱 전용 볼륨 적용, 나가면 원래 볼륨 복귀
+    override fun onResume() {
+        super.onResume()
+        vol.onResume()
+    }
+
+    override fun onPause() {
+        vol.onPause()
+        super.onPause()
     }
 }
 
 @Composable
-fun AppRoot(repo: Repo, prefs: Prefs) {
+fun AppRoot(repo: Repo, prefs: Prefs, vol: AppVolume) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val speaker = remember { Speaker(context) }
@@ -180,7 +194,7 @@ fun AppRoot(repo: Repo, prefs: Prefs) {
             onSettings = { screen = Screen.Settings },
             onScan = { camera -> launchScan(LocalDate.now().toString(), camera) }
         )
-        Screen.Settings -> SettingsScreen(prefs, store, pron) { screen = Screen.Home }
+        Screen.Settings -> SettingsScreen(prefs, store, pron, vol) { screen = Screen.Home }
         Screen.Scan -> ScanScreen(
             state = scanState,
             initialDate = scanDate,
@@ -305,12 +319,14 @@ fun HomeScreen(
 // ───────────────────────── 설정 ─────────────────────────
 
 @Composable
-fun SettingsScreen(prefs: Prefs, store: AudioStore, pron: Pronouncer, onBack: () -> Unit) {
+fun SettingsScreen(prefs: Prefs, store: AudioStore, pron: Pronouncer, vol: AppVolume, onBack: () -> Unit) {
     val context = LocalContext.current
     var key by remember { mutableStateOf(prefs.apiKey) }
     var model by remember { mutableStateOf(prefs.model) }
     var accent by remember { mutableStateOf(prefs.accent) }
     var speed by remember { mutableStateOf(prefs.speed) }
+    var volOn by remember { mutableStateOf(prefs.volumeEnabled) }
+    var volume by remember { mutableStateOf(prefs.appVolume) }
     var usage by remember { mutableStateOf(store.usage()) }
     val mb = String.format(Locale.US, "%.1f", usage.second / 1048576.0)
     fun isSpeed(v: Float) = kotlin.math.abs(speed - v) < 0.01f
@@ -349,6 +365,32 @@ fun SettingsScreen(prefs: Prefs, store: AudioStore, pron: Pronouncer, onBack: ()
         }
         OutlinedButton(onClick = { pron.play("apple") }, modifier = Modifier.fillMaxWidth()) {
             Text("🔊 apple 들어보기")
+        }
+
+        Text("앱 전용 볼륨", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "켜면 이 앱을 여는 동안만 미디어 볼륨이 아래 값으로 바뀌고, 앱을 나가면 원래 볼륨으로 돌아가요. " +
+                "앱 안에서 볼륨 버튼으로 바꾼 값도 기억해요.",
+            fontSize = 12.sp
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = volOn,
+                onCheckedChange = { volOn = it; prefs.volumeEnabled = it; vol.refresh() }
+            )
+            Text(
+                if (volOn) "켜짐" else "꺼짐",
+                fontSize = 15.sp, modifier = Modifier.padding(start = 8.dp)
+            )
+        }
+        if (volOn) {
+            Text("볼륨 ${(volume * 100).toInt()}%", fontSize = 14.sp)
+            Slider(
+                value = volume,
+                onValueChange = { volume = it; prefs.appVolume = it },
+                onValueChangeFinished = { vol.refresh(); pron.play("apple") },
+                valueRange = 0.05f..1f
+            )
         }
 
         Text(

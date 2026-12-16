@@ -155,4 +155,13 @@ class Prefs(context: Context) {
     var speed: Float
         get() = p.getFloat("speed", 0.8f)
         set(v) { p.edit().putFloat("speed", v).apply() }
+
+    // 앱 전용 볼륨: 켜면 앱을 여는 동안 미디어 볼륨을 appVolume(0~1)으로 맞춤
+    var volumeEnabled: Boolean
+        get() = p.getBoolean("vol_on", false)
+        set(v) { p.edit().putBoolean("vol_on", v).apply() }
+
+    var appVolume: Float
+        get() = p.getFloat("vol_level", 0.6f)
+        set(v) { p.edit().putFloat("vol_level", v).apply() }
 }
