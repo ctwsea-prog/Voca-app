@@ -47,6 +47,12 @@ class Pronouncer(
         }
     }
 
+    /** 예문 문장 읽기 (폰 TTS) */
+    fun playSentence(text: String) {
+        release()
+        tts.speak(text, prefs.speed)
+    }
+
     private fun playFile(f: File, word: String) {
         val speed = prefs.speed
         val mp = MediaPlayer()

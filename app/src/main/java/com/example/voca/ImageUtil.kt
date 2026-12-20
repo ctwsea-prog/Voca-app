@@ -12,7 +12,7 @@ import kotlin.math.min
 
 object ImageUtil {
     /** 사진을 긴 변 maxSide 이하로 줄이고, 회전 정보를 반영해 JPEG 바이트로 만듭니다. */
-    fun toJpeg(context: Context, uri: Uri, maxSide: Int = 2000): ByteArray {
+    fun toJpeg(context: Context, uri: Uri, maxSide: Int = 3000): ByteArray {
         val resolver = context.contentResolver
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -45,7 +45,7 @@ object ImageUtil {
         bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
 
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
         return out.toByteArray()
     }
 }

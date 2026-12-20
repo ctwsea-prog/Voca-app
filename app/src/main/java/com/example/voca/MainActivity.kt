@@ -146,7 +146,7 @@ fun AppRoot(repo: Repo, prefs: Prefs, vol: AppVolume) {
         scanJob = scope.launch {
             try {
                 val jpeg = withContext(Dispatchers.IO) { ImageUtil.toJpeg(context, uri) }
-                val rows = Gemini.scanSheet(prefs.apiKey, prefs.model, jpeg)
+                val rows = Gemini.scanSheet(prefs.apiKey, prefs.model, jpeg, prefs.level)
                 scanState = ScanState.Done(rows)
             } catch (e: CancellationException) {
                 throw e
@@ -325,6 +325,8 @@ fun SettingsScreen(prefs: Prefs, store: AudioStore, pron: Pronouncer, vol: AppVo
     var model by remember { mutableStateOf(prefs.model) }
     var accent by remember { mutableStateOf(prefs.accent) }
     var speed by remember { mutableStateOf(prefs.speed) }
+    var level by remember { mutableStateOf(prefs.level) }
+    var showEx by remember { mutableStateOf(prefs.showExamples) }
     var volOn by remember { mutableStateOf(prefs.volumeEnabled) }
     var volume by remember { mutableStateOf(prefs.appVolume) }
     var usage by remember { mutableStateOf(store.usage()) }
@@ -365,6 +367,18 @@ fun SettingsScreen(prefs: Prefs, store: AudioStore, pron: Pronouncer, vol: AppVo
         }
         OutlinedButton(onClick = { pron.play("apple") }, modifier = Modifier.fillMaxWidth()) {
             Text("🔊 apple 들어보기")
+        }
+
+        Text("예문", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text("AI가 이 수준의 쉬운 단어로 예문을 만들어요. (바꾸면 앞으로 새로 만드는 예문부터 적용돼요)", fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectBtn("초등 저학년", level == "low", Modifier.weight(1f)) { level = "low"; prefs.level = "low" }
+            SelectBtn("초등 고학년", level == "high", Modifier.weight(1f)) { level = "high"; prefs.level = "high" }
+            SelectBtn("중등", level == "mid", Modifier.weight(1f)) { level = "mid"; prefs.level = "mid" }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = showEx, onCheckedChange = { showEx = it; prefs.showExamples = it })
+            Text("예문 항상 펼쳐서 보기", fontSize = 15.sp, modifier = Modifier.padding(start = 8.dp))
         }
 
         Text("앱 전용 볼륨", fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -441,6 +455,12 @@ fun ScanScreen(
             Text("분석에 실패했어요", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(state.msg, fontSize = 14.sp)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "다시 시도해도 안 되면: 한 페이지씩, 글자가 똑바로 보이게 가까이서 찍어 보세요. " +
+                    "한 장에 단어가 너무 많으면 반으로 나눠 찍는 게 좋아요.",
+                fontSize = 12.sp
+            )
             Spacer(Modifier.height(16.dp))
             Button(onClick = onCancel) { Text("돌아가기") }
         }
@@ -495,6 +515,12 @@ fun ReviewScreen(
                             )
                             IconButton(onClick = { rows.removeAt(i) }) { Text("✕", fontSize = 18.sp) }
                         }
+                        if (r.ex.isNotBlank()) {
+                            Text(
+                                r.ex, fontSize = 12.sp, maxLines = 1,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (r.guess || r.child.isNotBlank()) {
                             val label = buildString {
                                 if (r.guess) append("추정")
@@ -522,7 +548,7 @@ fun ReviewScreen(
                 enabled = saveCount > 0,
                 onClick = {
                     val ws = rows.filter { it.en.isNotBlank() }.mapIndexed { i, r ->
-                        Word(System.nanoTime() + i, r.en.trim(), r.ko.trim(), r.wrong)
+                        Word(System.nanoTime() + i, r.en.trim(), r.ko.trim(), r.wrong, r.ex.trim(), r.exKo.trim())
                     }
                     val added = repo.addWords(date, ws)
                     onSaved(date, added)
@@ -550,7 +576,7 @@ fun StudyScreen(
     val window = (context as Activity).window
     val scope = rememberCoroutineScope()
     val words = repo.books.find { it.date == date }?.words ?: emptyList()
-    val blanks = words.filter { it.ko.isBlank() }
+    val blanks = words.filter { it.ko.isBlank() || it.ex.isBlank() }
 
     var newEn by remember { mutableStateOf("") }
     var newKo by remember { mutableStateOf("") }
@@ -623,17 +649,30 @@ fun StudyScreen(
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
 
-    // 단어 하나의 뜻 찾기 (수정 창에서만 사용): 기억해 둔 뜻이 있으면 요청 없이 사용
-    suspend fun lookup(en: String): String? {
-        repo.cached(en)?.let { return it }
+    // 단어 하나의 뜻·예문 찾기 (수정 창에서만 사용): 기억해 둔 게 모두 있으면 요청 없이 사용
+    suspend fun lookup(en: String, knownKo: String): Entry? {
+        val ck = repo.cached(en)
+        val cx = repo.cachedExample(en)
+        if (ck != null && cx != null) return Entry(ck, cx.first, cx.second)
         if (prefs.apiKey.isBlank()) {
             toast("설정(⚙)에서 Gemini API 키를 먼저 넣어 주세요")
             return null
         }
         return try {
-            Gemini.meaning(prefs.apiKey, prefs.model, en).also { repo.rememberMeaning(en, it) }
+            val got = Gemini.entries(
+                prefs.apiKey, prefs.model, prefs.level,
+                listOf(en to knownKo.ifBlank { ck ?: "" })
+            )[en.trim().lowercase()]
+            if (got == null) {
+                toast("결과를 받지 못했어요")
+                null
+            } else {
+                if (knownKo.isBlank() && got.ko.isNotBlank()) repo.rememberMeaning(en, got.ko)
+                if (got.ex.isNotBlank()) repo.rememberExample(en, got.ex, got.exKo)
+                got
+            }
         } catch (e: Exception) {
-            toast("뜻 자동 입력 실패: ${e.message}")
+            toast("자동 입력 실패: ${e.message}")
             null
         }
     }
@@ -648,46 +687,53 @@ fun StudyScreen(
         // 입력한 순서 그대로 맨 위에 쌓이도록 거꾸로 추가
         tokens.reversed().forEachIndexed { i, en ->
             val k = if (tokens.size == 1) ko else ""
-            repo.addWord(date, Word(base + i, en, k.ifEmpty { repo.cached(en) ?: "" }))
+            val cx = repo.cachedExample(en)
+            repo.addWord(
+                date,
+                Word(base + i, en, k.ifEmpty { repo.cached(en) ?: "" }, false, cx?.first ?: "", cx?.second ?: "")
+            )
         }
         newEn = ""
         newKo = ""
         showAdd = false
     }
 
-    // 뜻이 비어 있는 단어들을 요청 1회(50개씩)로 한꺼번에 채우기
+    // 뜻 또는 예문이 비어 있는 단어들을 요청 1회(40개씩)로 한꺼번에 채우기
     fun fillAll() {
-        val targets = words.filter { it.ko.isBlank() }
+        val targets = words.filter { it.ko.isBlank() || it.ex.isBlank() }
         if (targets.isEmpty()) return
         filling = true
         scope.launch {
             var filled = 0
             val needApi = mutableListOf<Word>()
+            // 1) 폰에 기억해 둔 뜻/예문부터 채움 (요청 없음)
             for (w in targets) {
-                val c = repo.cached(w.en)
-                if (c != null) {
-                    repo.fillMeaningIfBlank(date, w.id, c)
-                    filled++
-                } else needApi.add(w)
+                val ck = if (w.ko.isBlank()) repo.cached(w.en) else null
+                val cx = if (w.ex.isBlank()) repo.cachedExample(w.en) else null
+                repo.fillIfBlank(date, w.id, ck ?: "", cx?.first ?: "", cx?.second ?: "")
+                val koLeft = w.ko.isBlank() && ck == null
+                val exLeft = w.ex.isBlank() && cx == null
+                if (koLeft || exLeft) needApi.add(w) else filled++
             }
+            // 2) 나머지는 한꺼번에 AI에게 요청
             if (needApi.isNotEmpty()) {
                 if (prefs.apiKey.isBlank()) {
                     toast("설정(⚙)에서 Gemini API 키를 먼저 넣어 주세요")
                 } else {
                     try {
-                        for (chunk in needApi.chunked(50)) {
-                            val map = Gemini.meanings(prefs.apiKey, prefs.model, chunk.map { it.en })
-                            for (w in chunk) {
-                                val m = map[w.en.trim().lowercase()]
-                                if (!m.isNullOrBlank()) {
-                                    repo.rememberMeaning(w.en, m)
-                                    repo.fillMeaningIfBlank(date, w.id, m)
-                                    filled++
-                                }
+                        for (chunk in needApi.chunked(40)) {
+                            val items = chunk.map { cw -> cw.en to cw.ko.ifBlank { repo.cached(cw.en) ?: "" } }
+                            val map = Gemini.entries(prefs.apiKey, prefs.model, prefs.level, items)
+                            for (cw in chunk) {
+                                val e = map[cw.en.trim().lowercase()] ?: continue
+                                if (cw.ko.isBlank() && e.ko.isNotBlank()) repo.rememberMeaning(cw.en, e.ko)
+                                if (e.ex.isNotBlank()) repo.rememberExample(cw.en, e.ex, e.exKo)
+                                repo.fillIfBlank(date, cw.id, e.ko, e.ex, e.exKo)
+                                filled++
                             }
                         }
                     } catch (e: Exception) {
-                        toast("뜻 자동 입력 실패: ${e.message}")
+                        toast("자동 입력 실패: ${e.message}")
                     }
                 }
             }
@@ -759,53 +805,86 @@ fun StudyScreen(
         ) {
             gridItems(words, key = { it.id }) { w ->
                 var menuOpen by remember(w.id) { mutableStateOf(false) }
-                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                    Row(
-                        modifier = Modifier.padding(start = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    w.en, fontSize = if (big) 24.sp else 20.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                val ipa = store.ipa(w.en)
-                                if (ipa.isNotEmpty()) {
+                var expanded by remember(w.id) { mutableStateOf(false) }
+                val showEx = w.ex.isNotBlank() && (expanded || prefs.showExamples)
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                        .clickable { expanded = !expanded }
+                ) {
+                    Column {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        ipa, fontSize = if (big) 15.sp else 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false).padding(start = 8.dp)
+                                        w.en, fontSize = if (big) 24.sp else 20.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
+                                    val ipa = store.ipa(w.en)
+                                    if (ipa.isNotEmpty()) {
+                                        Text(
+                                            ipa, fontSize = if (big) 15.sp else 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false).padding(start = 8.dp)
+                                        )
+                                    }
+                                    if (w.wrong) {
+                                        Text(
+                                            "  ✗오답", fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
-                                if (w.wrong) {
+                                Text(
+                                    if (w.ko.isNotBlank()) w.ko else "뜻 없음",
+                                    fontSize = if (big) 16.sp else 14.sp, maxLines = 2
+                                )
+                                if (w.ex.isNotBlank() && !showEx) {
                                     Text(
-                                        "  ✗오답", fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.error
+                                        "예문 보기 ▾", fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            Text(
-                                if (w.ko.isNotBlank()) w.ko else "뜻 없음",
-                                fontSize = if (big) 16.sp else 14.sp, maxLines = 2
-                            )
+                            Button(
+                                onClick = { pron.play(w.en) },
+                                contentPadding = PaddingValues(horizontal = 14.dp)
+                            ) { Text("🔊 듣기", fontSize = 14.sp) }
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 20.sp) }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("수정") },
+                                        onClick = { menuOpen = false; editing = w }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("삭제") },
+                                        onClick = { menuOpen = false; repo.deleteWord(date, w.id) }
+                                    )
+                                }
+                            }
                         }
-                        Button(
-                            onClick = { pron.play(w.en) },
-                            contentPadding = PaddingValues(horizontal = 14.dp)
-                        ) { Text("🔊 듣기", fontSize = 14.sp) }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 20.sp) }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("수정") },
-                                    onClick = { menuOpen = false; editing = w }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("삭제") },
-                                    onClick = { menuOpen = false; repo.deleteWord(date, w.id) }
-                                )
+                        if (showEx) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(highlighted(w.ex, w.en), fontSize = if (big) 17.sp else 15.sp)
+                                    if (w.exKo.isNotBlank()) {
+                                        Text(
+                                            w.exKo, fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { pron.playSentence(w.ex) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                ) { Text("🔊", fontSize = 18.sp) }
                             }
                         }
                     }
@@ -845,12 +924,17 @@ fun StudyScreen(
     editing?.let { w ->
         var en by remember(w.id) { mutableStateOf(w.en) }
         var ko by remember(w.id) { mutableStateOf(w.ko) }
+        var ex by remember(w.id) { mutableStateOf(w.ex) }
+        var exKo by remember(w.id) { mutableStateOf(w.exKo) }
         var busy by remember(w.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("단어 수정") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = en, onValueChange = { en = it },
                         label = { Text("영단어") }, singleLine = true
@@ -859,22 +943,38 @@ fun StudyScreen(
                         value = ko, onValueChange = { ko = it },
                         label = { Text("뜻") }
                     )
+                    OutlinedTextField(
+                        value = ex, onValueChange = { ex = it },
+                        label = { Text("영어 예문") }
+                    )
+                    OutlinedTextField(
+                        value = exKo, onValueChange = { exKo = it },
+                        label = { Text("예문 해석") }
+                    )
                     TextButton(
                         enabled = !busy && en.isNotBlank(),
                         onClick = {
                             busy = true
                             scope.launch {
-                                val m = lookup(en.trim())
-                                if (m != null) ko = m
+                                val r = lookup(en.trim(), ko)
+                                if (r != null) {
+                                    if (ko.isBlank() && r.ko.isNotBlank()) ko = r.ko
+                                    if (r.ex.isNotBlank()) {
+                                        ex = r.ex
+                                        exKo = r.exKo
+                                    }
+                                }
                                 busy = false
                             }
                         }
-                    ) { Text(if (busy) "찾는 중…" else "자동으로 뜻 찾기") }
+                    ) { Text(if (busy) "찾는 중…" else "자동으로 뜻·예문 찾기") }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (en.isNotBlank()) repo.editWord(date, w.id, en.trim(), ko.trim())
+                    if (en.isNotBlank()) {
+                        repo.editWord(date, w.id, en.trim(), ko.trim(), ex.trim(), exKo.trim())
+                    }
                     editing = null
                 }) { Text("저장") }
             },

@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-enum class TestMode { BOTH, SPELL, MEANING, DICTATION }
+enum class TestMode { BOTH, SPELL, MEANING, DICTATION, CLOZE }
 
 private enum class Step { SPELL, SPELL_FB, MEANING, MEANING_FB }
 private enum class Phase { SETUP, RUN, RESULT, ANSWERS }
@@ -37,9 +37,13 @@ data class QResult(
     val typed: String,
     val meaningAsked: Boolean,
     val meaningOk: Boolean,
-    val picked: String
+    val picked: String,
+    val clozeAsked: Boolean = false,
+    val clozeOk: Boolean = false,
+    val clozeAnswer: String = ""
 ) {
-    val allOk: Boolean get() = (!spellAsked || spellOk) && (!meaningAsked || meaningOk)
+    val allOk: Boolean
+        get() = (!spellAsked || spellOk) && (!meaningAsked || meaningOk) && (!clozeAsked || clozeOk)
 }
 
 private val GREEN = Color(0xFF2E7D32)
@@ -63,6 +67,12 @@ private fun makeOptions(correct: String, pool: List<String>): List<String> {
     return ((same + rest).take(4) + correct).shuffled()
 }
 
+private fun makeWordOptions(correct: String, pool: List<String>): List<String> {
+    val others = pool.filter { !it.equals(correct, ignoreCase = true) && it.isNotBlank() }
+        .distinct().shuffled().take(4)
+    return (others + correct).shuffled()
+}
+
 @Composable
 private fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     if (selected) Button(onClick = onClick, modifier = modifier) { Text(label) }
@@ -73,12 +83,14 @@ private fun Choice(label: String, selected: Boolean, modifier: Modifier = Modifi
 fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, onExit: () -> Unit) {
     val words = repo.books.find { it.date == date }?.words ?: emptyList()
     val pool = remember { repo.allMeanings() }
+    val enPool = remember { repo.books.flatMap { b -> b.words.map { it.en } }.distinct() }
 
     var phase by remember { mutableStateOf(Phase.SETUP) }
     var mode by remember { mutableStateOf(TestMode.BOTH) }
     var limit by remember { mutableIntStateOf(0) }          // 0 = 전체
     var onlyWrong by remember { mutableStateOf(false) }
     var shuffle by remember { mutableStateOf(true) }
+    var clozeTyping by remember { mutableStateOf(false) }
     var questions by remember { mutableStateOf<List<Word>>(emptyList()) }
     var runId by remember { mutableIntStateOf(0) }
     var results by remember { mutableStateOf<List<QResult>>(emptyList()) }
@@ -90,6 +102,7 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
             TestMode.SPELL -> w.en.isNotBlank()
             TestMode.MEANING -> w.en.isNotBlank() && w.ko.isNotBlank() && pool.size >= 2
             TestMode.BOTH, TestMode.DICTATION -> w.en.isNotBlank()
+            TestMode.CLOZE -> containsWord(w.ex, w.en)
         }
     }
 
@@ -122,6 +135,16 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
                     fontSize = 12.sp
                 )
             }
+            Choice("💬 예문 빈칸 채우기", mode == TestMode.CLOZE, Modifier.fillMaxWidth()) {
+                mode = TestMode.CLOZE
+            }
+            if (mode == TestMode.CLOZE) {
+                Text("예문의 빈칸에 알맞은 단어를 넣어요. 예문이 있는 단어만 나와요.", fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Choice("보기에서 고르기", !clozeTyping, Modifier.weight(1f)) { clozeTyping = false }
+                    Choice("직접 쓰기", clozeTyping, Modifier.weight(1f)) { clozeTyping = true }
+                }
+            }
 
             Text("문제 수", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -149,6 +172,9 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
             if (mode == TestMode.MEANING && avail < src.size) {
                 Text("뜻이 없는 단어는 뜻 문제에서 빠져요.", fontSize = 12.sp)
             }
+            if (mode == TestMode.CLOZE && avail < src.size) {
+                Text("예문이 없는 단어는 빈칸 문제에서 빠져요. (단어집의 ✨로 예문을 채울 수 있어요)", fontSize = 12.sp)
+            }
             Button(
                 enabled = n > 0,
                 onClick = { start(src) },
@@ -161,6 +187,16 @@ fun TestScreen(repo: Repo, pron: Pronouncer, store: AudioStore, date: String, on
                 DictationRunning(
                     questions = questions, pron = pron, store = store,
                     onFinish = { phase = Phase.ANSWERS },
+                    onQuit = { phase = Phase.SETUP }
+                )
+            } else if (mode == TestMode.CLOZE) {
+                ClozeRunning(
+                    questions = questions, typing = clozeTyping, enPool = enPool, pron = pron,
+                    onFinish = { r ->
+                        results = r
+                        repo.markWrong(date, r.associate { it.word.id to !it.allOk })
+                        phase = Phase.RESULT
+                    },
                     onQuit = { phase = Phase.SETUP }
                 )
             } else TestRunning(
@@ -385,12 +421,15 @@ private fun TestResult(
     val spellOkN = results.count { it.spellAsked && it.spellOk }
     val meanN = results.count { it.meaningAsked }
     val meanOkN = results.count { it.meaningAsked && it.meaningOk }
+    val clozeN = results.count { it.clozeAsked }
+    val clozeOkN = results.count { it.clozeAsked && it.clozeOk }
     val wrong = results.filter { !it.allOk }
 
     Centered(560.dp) {
         Text("테스트 결과", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         if (spellN > 0) Text("✍ 철자  $spellOkN / $spellN", fontSize = 20.sp)
         if (meanN > 0) Text("📖 뜻  $meanOkN / $meanN", fontSize = 20.sp)
+        if (clozeN > 0) Text("💬 빈칸  $clozeOkN / $clozeN", fontSize = 20.sp)
         Text(
             if (wrong.isEmpty()) "🎉 모두 맞혔어요!" else "틀린 단어 ${wrong.size}개 (단어집에 ✗오답으로 표시돼요)",
             fontSize = 14.sp
@@ -411,6 +450,11 @@ private fun TestResult(
                                 "내가 고른 뜻: ${r.picked}", fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.error
                             )
+                        }
+                        if (r.clozeAsked && !r.clozeOk) {
+                            val a = if (r.clozeAnswer.isBlank()) "(모름)" else r.clozeAnswer
+                            Text("빈칸에 쓴 답: $a", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                            if (r.word.ex.isNotBlank()) Text(r.word.ex, fontSize = 12.sp)
                         }
                     }
                 }
@@ -569,6 +613,146 @@ private fun DictationAnswers(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onSetup, modifier = Modifier.weight(1f)) { Text("다시 설정") }
             Button(onClick = onExit, modifier = Modifier.weight(1f)) { Text("단어집으로") }
+        }
+    }
+}
+
+
+@Composable
+private fun ClozeRunning(
+    questions: List<Word>,
+    typing: Boolean,
+    enPool: List<String>,
+    pron: Pronouncer,
+    onFinish: (List<QResult>) -> Unit,
+    onQuit: () -> Unit
+) {
+    var idx by remember { mutableIntStateOf(0) }
+    val results = remember { mutableStateListOf<QResult>() }
+    val w = questions[idx]
+    val isLast = idx + 1 >= questions.size
+    val opts = remember(idx) { makeWordOptions(w.en, enPool) }
+
+    var answered by remember(idx) { mutableStateOf(false) }
+    var ok by remember(idx) { mutableStateOf(false) }
+    var answer by remember(idx) { mutableStateOf("") }
+    var typed by remember(idx) { mutableStateOf("") }
+    var hint by remember(idx) { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+
+    LaunchedEffect(idx) {
+        if (typing) {
+            delay(150)
+            try { focus.requestFocus() } catch (_: Exception) {}
+        }
+    }
+
+    fun submit(a: String, correct: Boolean) {
+        answer = a
+        ok = correct
+        answered = true
+    }
+
+    Centered(560.dp) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onQuit) { Text("← 그만하기") }
+            Spacer(Modifier.weight(1f))
+            Text("${idx + 1} / ${questions.size}", fontSize = 16.sp)
+        }
+        LinearProgressIndicator(
+            progress = { idx.toFloat() / questions.size },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Column(
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Text("빈칸에 알맞은 단어는?", fontSize = 16.sp)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    if (answered) Text(highlighted(w.ex, w.en), fontSize = 24.sp)
+                    else Text(blankOut(w.ex, w.en), fontSize = 24.sp)
+                    if (w.exKo.isNotBlank()) {
+                        Text(
+                            w.exKo, fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            if (!answered) {
+                if (hint) {
+                    val h = buildString {
+                        if (w.ko.isNotBlank()) append("뜻: ${w.ko}   ")
+                        append("첫 글자: ${w.en.first()}")
+                    }
+                    Text("💡 $h", fontSize = 14.sp)
+                } else {
+                    TextButton(onClick = { hint = true }) { Text("💡 힌트 보기") }
+                }
+
+                if (typing) {
+                    OutlinedTextField(
+                        value = typed, onValueChange = { typed = it },
+                        label = { Text("빈칸에 들어갈 단어") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrect = false,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (typed.isNotBlank()) submit(typed.trim(), spellingOk(typed, w.en))
+                        }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { submit("", false) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("모르겠어요") }
+                        Button(
+                            onClick = { submit(typed.trim(), spellingOk(typed, w.en)) },
+                            enabled = typed.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("확인") }
+                    }
+                } else {
+                    val marks = listOf("①", "②", "③", "④", "⑤")
+                    opts.forEachIndexed { i, o ->
+                        OutlinedButton(
+                            onClick = { submit(o, o.equals(w.en, ignoreCase = true)) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("${marks[i]}  $o", fontSize = 18.sp) }
+                    }
+                }
+            } else {
+                if (ok) {
+                    Text("✓ 정답이에요!", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = GREEN)
+                } else {
+                    Text(
+                        "✗ 틀렸어요", fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text("정답: ${w.en}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { pron.playSentence(w.ex) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("🔊 문장 듣기") }
+                Button(
+                    onClick = {
+                        results.add(
+                            QResult(w, false, false, "", false, false, "", true, ok, answer)
+                        )
+                        if (isLast) onFinish(results.toList()) else idx++
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) { Text(if (isLast) "결과 보기" else "다음 문제", fontSize = 16.sp) }
+            }
         }
     }
 }

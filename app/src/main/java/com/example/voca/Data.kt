@@ -8,14 +8,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Word(val id: Long, val en: String, val ko: String, val wrong: Boolean = false)
+data class Word(
+    val id: Long,
+    val en: String,
+    val ko: String,
+    val wrong: Boolean = false,
+    val ex: String = "",      // 영어 예문
+    val exKo: String = ""     // 예문 한국어 해석
+)
+
 data class Book(val date: String, val words: List<Word>)
 
 /** 날짜별 단어집을 폰 안의 파일(books.json)에 저장합니다. */
 class Repo(context: Context) {
     private val file = File(context.filesDir, "books.json")
     private val cacheFile = File(context.filesDir, "meanings.json")
+    private val exFile = File(context.filesDir, "examples.json")
     private val cache: MutableMap<String, String> = loadCache()
+    private val exCache: MutableMap<String, Pair<String, String>> = loadExCache()
 
     var books by mutableStateOf(load())
         private set
@@ -28,7 +38,11 @@ class Repo(context: Context) {
                 val ws = o.getJSONArray("words")
                 Book(o.getString("date"), (0 until ws.length()).map { j ->
                     val w = ws.getJSONObject(j)
-                    Word(w.getLong("id"), w.getString("en"), w.getString("ko"), w.optBoolean("wrong", false))
+                    Word(
+                        w.getLong("id"), w.getString("en"), w.getString("ko"),
+                        w.optBoolean("wrong", false),
+                        w.optString("ex", ""), w.optString("exKo", "")
+                    )
                 })
             }
         }
@@ -62,6 +76,37 @@ class Repo(context: Context) {
         }
     }
 
+    // ---- 예문 기억장 ----
+    private fun loadExCache(): MutableMap<String, Pair<String, String>> {
+        val m = mutableMapOf<String, Pair<String, String>>()
+        try {
+            if (exFile.exists()) {
+                val o = JSONObject(exFile.readText())
+                o.keys().forEach { k ->
+                    val v = o.getJSONObject(k)
+                    m[k] = v.optString("ex", "") to v.optString("exKo", "")
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return m
+    }
+
+    /** (영어 예문, 한국어 해석) */
+    fun cachedExample(en: String): Pair<String, String>? =
+        exCache[en.trim().lowercase()]?.takeIf { it.first.isNotBlank() }
+
+    fun rememberExample(en: String, ex: String, exKo: String) {
+        if (en.isBlank() || ex.isBlank()) return
+        exCache[en.trim().lowercase()] = ex.trim() to exKo.trim()
+        try {
+            val o = JSONObject()
+            exCache.forEach { (k, v) -> o.put(k, JSONObject().put("ex", v.first).put("exKo", v.second)) }
+            exFile.writeText(o.toString())
+        } catch (_: Exception) {
+        }
+    }
+
     private fun persist() {
         try {
             val arr = JSONArray()
@@ -69,7 +114,8 @@ class Repo(context: Context) {
                 val ws = JSONArray()
                 b.words.forEach { w ->
                     ws.put(
-                        JSONObject().put("id", w.id).put("en", w.en).put("ko", w.ko).put("wrong", w.wrong)
+                        JSONObject().put("id", w.id).put("en", w.en).put("ko", w.ko)
+                            .put("wrong", w.wrong).put("ex", w.ex).put("exKo", w.exKo)
                     )
                 }
                 arr.put(JSONObject().put("date", b.date).put("words", ws))
@@ -96,9 +142,14 @@ class Repo(context: Context) {
         persist()
     }
 
+    private fun remember(w: Word) {
+        rememberMeaning(w.en, w.ko)
+        rememberExample(w.en, w.ex, w.exKo)
+    }
+
     // 새 단어는 목록 맨 앞에 들어갑니다
     fun addWord(date: String, w: Word) {
-        rememberMeaning(w.en, w.ko)
+        remember(w)
         update(date) { listOf(w) + it }
     }
 
@@ -107,19 +158,9 @@ class Repo(context: Context) {
         ensureBook(date)
         val have = books.find { it.date == date }?.words.orEmpty().map { it.en.lowercase() }.toSet()
         val fresh = ws.filter { it.en.lowercase() !in have }.distinctBy { it.en.lowercase() }
-        fresh.forEach { rememberMeaning(it.en, it.ko) }
+        fresh.forEach { remember(it) }
         if (fresh.isNotEmpty()) update(date) { fresh + it }
         return fresh.size
-    }
-
-    fun editWord(date: String, id: Long, en: String, ko: String) {
-        rememberMeaning(en, ko)
-        update(date) { l -> l.map { if (it.id == id) it.copy(en = en, ko = ko) else it } }
-    }
-
-    // 직접 입력한 뜻이 있으면 자동 뜻으로 덮어쓰지 않습니다
-    fun fillMeaningIfBlank(date: String, id: Long, ko: String) {
-        update(date) { l -> l.map { if (it.id == id && it.ko.isBlank()) it.copy(ko = ko) else it } }
     }
 
     /** 5지선다 오답 보기로 쓸 수 있는 모든 뜻 (모든 단어집 + 기억해 둔 뜻) */
@@ -130,6 +171,27 @@ class Repo(context: Context) {
     /** 테스트 결과로 오답 표시를 갱신 (틀림 = true, 맞힘 = false) */
     fun markWrong(date: String, flags: Map<Long, Boolean>) =
         update(date) { l -> l.map { w -> flags[w.id]?.let { w.copy(wrong = it) } ?: w } }
+
+    fun editWord(date: String, id: Long, en: String, ko: String, ex: String, exKo: String) {
+        rememberMeaning(en, ko)
+        rememberExample(en, ex, exKo)
+        update(date) { l ->
+            l.map { if (it.id == id) it.copy(en = en, ko = ko, ex = ex, exKo = exKo) else it }
+        }
+    }
+
+    /** 비어 있는 칸만 채웁니다 (직접 입력한 뜻/예문은 덮어쓰지 않음) */
+    fun fillIfBlank(date: String, id: Long, ko: String, ex: String, exKo: String) {
+        update(date) { l ->
+            l.map { w ->
+                if (w.id != id) w else w.copy(
+                    ko = if (w.ko.isBlank() && ko.isNotBlank()) ko else w.ko,
+                    ex = if (w.ex.isBlank() && ex.isNotBlank()) ex else w.ex,
+                    exKo = if (w.ex.isBlank() && ex.isNotBlank()) exKo else w.exKo
+                )
+            }
+        }
+    }
 
     fun deleteWord(date: String, id: Long) =
         update(date) { l -> l.filter { it.id != id } }
@@ -164,4 +226,14 @@ class Prefs(context: Context) {
     var appVolume: Float
         get() = p.getFloat("vol_level", 0.6f)
         set(v) { p.edit().putFloat("vol_level", v).apply() }
+
+    // 예문 난이도: "low"(초등 저학년), "high"(초등 고학년), "mid"(중등)
+    var level: String
+        get() = p.getString("level", "high") ?: "high"
+        set(v) { p.edit().putString("level", v).apply() }
+
+    // 카드에서 예문을 항상 펼쳐서 보기
+    var showExamples: Boolean
+        get() = p.getBoolean("show_ex", false)
+        set(v) { p.edit().putBoolean("show_ex", v).apply() }
 }
