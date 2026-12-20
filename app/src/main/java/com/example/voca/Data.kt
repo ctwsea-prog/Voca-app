@@ -193,6 +193,32 @@ class Repo(context: Context) {
         }
     }
 
+    /** 카드 순서 바꾸기: delta=-1 위로, +1 아래로 */
+    fun moveWord(date: String, id: Long, delta: Int) = update(date) { l ->
+        val i = l.indexOfFirst { it.id == id }
+        val j = i + delta
+        if (i < 0 || j !in l.indices) l else l.toMutableList().apply { add(j, removeAt(i)) }
+    }
+
+    fun moveToEdge(date: String, id: Long, top: Boolean) = update(date) { l ->
+        val w = l.find { it.id == id }
+        if (w == null) l else {
+            val rest = l.filter { it.id != id }
+            if (top) listOf(w) + rest else rest + w
+        }
+    }
+
+    /** mode: "abc"(알파벳순), "wrong"(오답 먼저), "nomeaning"(뜻 없는 단어 먼저), "reverse"(뒤집기) */
+    fun sortWords(date: String, mode: String) = update(date) { l ->
+        when (mode) {
+            "abc" -> l.sortedBy { it.en.lowercase() }
+            "wrong" -> l.sortedByDescending { it.wrong }
+            "nomeaning" -> l.sortedByDescending { it.ko.isBlank() }
+            "reverse" -> l.reversed()
+            else -> l
+        }
+    }
+
     fun deleteWord(date: String, id: Long) =
         update(date) { l -> l.filter { it.id != id } }
 }

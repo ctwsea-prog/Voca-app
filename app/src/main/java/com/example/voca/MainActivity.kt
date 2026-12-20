@@ -582,6 +582,7 @@ fun StudyScreen(
     var newKo by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
     var filling by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Word?>(null) }
 
@@ -762,7 +763,30 @@ fun StudyScreen(
             TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text("←", fontSize = 20.sp)
             }
-            Text(date, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Box(modifier = Modifier.weight(1f)) {
+                Text(
+                    "$date ▾", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { showSort = true }
+                )
+                DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
+                    DropdownMenuItem(
+                        text = { Text("알파벳순으로 정렬") },
+                        onClick = { showSort = false; repo.sortWords(date, "abc") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("✗오답 먼저") },
+                        onClick = { showSort = false; repo.sortWords(date, "wrong") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("뜻 없는 단어 먼저") },
+                        onClick = { showSort = false; repo.sortWords(date, "nomeaning") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("순서 뒤집기") },
+                        onClick = { showSort = false; repo.sortWords(date, "reverse") }
+                    )
+                }
+            }
             Text(if (keepOn) "☀" else "🌙", fontSize = 18.sp)
             if (blanks.isNotEmpty()) {
                 TextButton(
@@ -859,6 +883,22 @@ fun StudyScreen(
                                     DropdownMenuItem(
                                         text = { Text("수정") },
                                         onClick = { menuOpen = false; editing = w }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("↑ 위로") },
+                                        onClick = { menuOpen = false; repo.moveWord(date, w.id, -1) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("↓ 아래로") },
+                                        onClick = { menuOpen = false; repo.moveWord(date, w.id, 1) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("⤒ 맨 위로") },
+                                        onClick = { menuOpen = false; repo.moveToEdge(date, w.id, true) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("⤓ 맨 아래로") },
+                                        onClick = { menuOpen = false; repo.moveToEdge(date, w.id, false) }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("삭제") },
