@@ -1029,7 +1029,7 @@ private fun SelfGrade(
         }
         Text("채점하기", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            "파란 칸은 내가 쓴 답, 초록 칸은 정답이에요. 비교해서 ⭕ / ❌ 를 골라 주세요. 표현이 달라도 같은 뜻이면 ⭕로 채점하세요. " +
+            "왼쪽 파란 칸은 내가 쓴 답, 오른쪽 초록 칸은 정답이에요. 비교해서 ⭕ / ❌ 를 골라 주세요. 표현이 달라도 같은 뜻이면 ⭕로 채점하세요. " +
                 "주황 테두리는 아직 채점하지 않은 문제예요. " +
                 "(정확히 같은 답은 ⭕로, 안 쓴 답은 ❌로 미리 표시해 뒀어요. 바꿔도 돼요.)",
             fontSize = 12.sp
@@ -1060,33 +1060,42 @@ private fun SelfGrade(
                             TextButton(onClick = { pron.play(w.en) }) { Text("🔊", fontSize = 20.sp) }
                         }
 
-                        // 내가 쓴 답: 작고 파란 칸
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = Color(0xFFE3EBFF),
-                            modifier = Modifier.fillMaxWidth()
+                        // 좌우로 나눔: 내가 쓴 답(넓고 큰 글씨, 파랑) : 정답(좁은 칸, 초록) = 2 : 1
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(
-                                    "✏ 내가 쓴 답", fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold, color = Color(0xFF3949AB)
-                                )
-                                Text(if (t.isBlank()) "(안 씀)" else t, fontSize = 17.sp)
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = Color(0xFFE3EBFF),
+                                modifier = Modifier.weight(2f).fillMaxHeight()
+                            ) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(
+                                        "✏ 내가 쓴 답", fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold, color = Color(0xFF3949AB)
+                                    )
+                                    Text(
+                                        if (t.isBlank()) "(안 씀)" else t, fontSize = 24.sp,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
                             }
-                        }
-
-                        // 정답: 크고 초록 칸
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = Color(0xFFDDF1DF),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                                Text(
-                                    "✅ 정답", fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold, color = GREEN
-                                )
-                                Text(w.ko, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = Color(0xFFDDF1DF),
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(
+                                        "✅ 정답", fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold, color = GREEN
+                                    )
+                                    Text(
+                                        w.ko, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
                             }
                         }
 
