@@ -583,6 +583,7 @@ fun StudyScreen(
     var showAdd by remember { mutableStateOf(false) }
     var showPlus by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
+    var editOrder by remember { mutableStateOf(false) }
     var filling by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Word?>(null) }
 
@@ -743,6 +744,14 @@ fun StudyScreen(
         }
     }
 
+    if (editOrder) {
+        OrderEditScreen(words) { ids ->
+            repo.setOrder(date, ids)
+            editOrder = false
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -769,6 +778,10 @@ fun StudyScreen(
                     modifier = Modifier.clickable { showSort = true }
                 )
                 DropdownMenu(expanded = showSort, onDismissRequest = { showSort = false }) {
+                    DropdownMenuItem(
+                        text = { Text("✥ 순서 편집 (끌어서 옮기기)") },
+                        onClick = { showSort = false; editOrder = true }
+                    )
                     DropdownMenuItem(
                         text = { Text("알파벳순으로 정렬") },
                         onClick = { showSort = false; repo.sortWords(date, "abc") }
@@ -883,14 +896,6 @@ fun StudyScreen(
                                     DropdownMenuItem(
                                         text = { Text("수정") },
                                         onClick = { menuOpen = false; editing = w }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("↑ 위로") },
-                                        onClick = { menuOpen = false; repo.moveWord(date, w.id, -1) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("↓ 아래로") },
-                                        onClick = { menuOpen = false; repo.moveWord(date, w.id, 1) }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("⤒ 맨 위로") },

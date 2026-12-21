@@ -193,6 +193,13 @@ class Repo(context: Context) {
         }
     }
 
+    /** 순서 편집 결과 저장: ids 순서대로 정렬 (목록에 없는 단어는 뒤에 그대로) */
+    fun setOrder(date: String, ids: List<Long>) = update(date) { l ->
+        val byId = l.associateBy { it.id }
+        val set = ids.toSet()
+        ids.mapNotNull { byId[it] } + l.filter { it.id !in set }
+    }
+
     /** 카드 순서 바꾸기: delta=-1 위로, +1 아래로 */
     fun moveWord(date: String, id: Long, delta: Int) = update(date) { l ->
         val i = l.indexOfFirst { it.id == id }
