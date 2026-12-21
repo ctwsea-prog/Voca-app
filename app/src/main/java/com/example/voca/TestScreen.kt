@@ -3,6 +3,7 @@ package com.example.voca
 import android.app.Activity
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1028,7 +1029,8 @@ private fun SelfGrade(
         }
         Text("채점하기", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            "내가 쓴 답과 정답을 비교해서 ⭕ / ❌ 를 골라 주세요. 표현이 달라도 같은 뜻이면 ⭕로 채점하세요. " +
+            "파란 칸은 내가 쓴 답, 초록 칸은 정답이에요. 비교해서 ⭕ / ❌ 를 골라 주세요. 표현이 달라도 같은 뜻이면 ⭕로 채점하세요. " +
+                "주황 테두리는 아직 채점하지 않은 문제예요. " +
                 "(정확히 같은 답은 ⭕로, 안 쓴 답은 ❌로 미리 표시해 뒀어요. 바꿔도 돼요.)",
             fontSize = 12.sp
         )
@@ -1038,41 +1040,68 @@ private fun SelfGrade(
                 val w = answers[i].first
                 val t = answers[i].second
                 val m = marks[i]
-                Card(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = when (m) {
+                            true -> Color(0xFFF3FAF3)
+                            false -> Color(0xFFFFF4F2)
+                            null -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ),
+                    border = if (m == null) BorderStroke(2.dp, Color(0xFFFFA000)) else null
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${i + 1}.  ${w.en}", fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f))
+                            Text(
+                                "${i + 1}.  ${w.en}", fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
                             TextButton(onClick = { pron.play(w.en) }) { Text("🔊", fontSize = 20.sp) }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(modifier = Modifier.weight(1f)) {
+
+                        // 내가 쓴 답: 작고 파란 칸
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = Color(0xFFE3EBFF),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                 Text(
-                                    "내 답", fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    "✏ 내가 쓴 답", fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold, color = Color(0xFF3949AB)
                                 )
-                                Text(if (t.isBlank()) "(안 씀)" else t, fontSize = 16.sp)
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "정답", fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(w.ko, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(if (t.isBlank()) "(안 씀)" else t, fontSize = 17.sp)
                             }
                         }
+
+                        // 정답: 크고 초록 칸
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = Color(0xFFDDF1DF),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                                Text(
+                                    "✅ 정답", fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold, color = GREEN
+                                )
+                                Text(w.ko, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (m == true) {
                                 Button(
                                     onClick = { marks[i] = true },
                                     colors = ButtonDefaults.buttonColors(containerColor = GREEN),
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("⭕ 맞음") }
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) { Text("⭕ 맞음", fontSize = 16.sp) }
                             } else {
                                 OutlinedButton(
                                     onClick = { marks[i] = true },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("⭕ 맞음") }
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) { Text("⭕ 맞음", fontSize = 16.sp) }
                             }
                             if (m == false) {
                                 Button(
@@ -1080,13 +1109,13 @@ private fun SelfGrade(
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.error
                                     ),
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("❌ 틀림") }
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) { Text("❌ 틀림", fontSize = 16.sp) }
                             } else {
                                 OutlinedButton(
                                     onClick = { marks[i] = false },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("❌ 틀림") }
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) { Text("❌ 틀림", fontSize = 16.sp) }
                             }
                         }
                     }
